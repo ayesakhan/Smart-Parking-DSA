@@ -3,5 +3,5 @@
     <Platform Name="x64" />
     <Platform Name="x86" />
   </Configurations>
-  <Project Path="SmartParking.vcxproj" />
+  <Project Path="SmartParking.vcxproj" Id="af7d1f09-352e-43b0-ad08-1bebda73749c" />
 </Solution>
