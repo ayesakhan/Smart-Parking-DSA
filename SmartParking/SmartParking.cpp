@@ -1,4 +1,4 @@
-// STAGE 3: Vehicle register (BST) + Admin login + Search.
+// STAGE 4: SQLite database - vehicles are now saved permanently (parking.db).
 #ifdef _WIN32
 #define NOMINMAX
 #define _CRT_SECURE_NO_WARNINGS
@@ -20,6 +20,7 @@ typedef int SOCKET;
 #include <map>
 #include <cstring>
 #include <cstdlib>
+#include "sqlite3.h"
 using namespace std;
 
 const int PORT = 8080;
@@ -33,7 +34,7 @@ string slotName(int i) { return string(1, 'A' + i / 5) + to_string(i % 5 + 1); }
 bool isCarSlot(int i) { return (i / 5) % 2 == 0; }
 bool slotFree(int i) { return occ[i].empty() && !blocked[i]; }
 
-// ---------- BST: vehicles registration number se organize ----------
+// ---------- BST: vehicles organized by registration number ----------
 struct Vehicle { string id, owner, no, type; };
 struct BNode { Vehicle v; BNode* l, * r; BNode(Vehicle x) : v(x), l(0), r(0) {} };
 class BST {
@@ -60,7 +61,7 @@ public:
 } bst;
 int seqNo = 1;
 
-// ---------- chhote helpers ----------
+// ---------- small helper functions ----------
 string norm(string s) { string o; for (char c : s) if (!isspace((unsigned char)c)) o += toupper((unsigned char)c); return o; }
 string esc(const string& s) { string r; for (char c : s) { if (c == '<') r += "&lt;"; else if (c == '>') r += "&gt;"; else if (c == '&') r += "&amp;"; else if (c == '"') r += "&quot;"; else r += c; } return r; }
 string urldec(const string& s) { string r; for (size_t i = 0; i < s.size(); i++) { if (s[i] == '+') r += ' '; else if (s[i] == '%' && i + 2 < s.size()) { r += (char)strtol(s.substr(i + 1, 2).c_str(), 0, 16); i += 2; } else r += s[i]; } return r; }
@@ -99,6 +100,43 @@ string mapHtml() {
     return h + "</div><p>Free cars: <b>" + to_string(fc) + "</b> | Free bikes: <b>" + to_string(fb) + "</b></p></div>";
 }
 
+// ---------- SQLite database (permanent storage) ----------
+// Data lives in memory (in the BST) and is saved permanently in the database.
+sqlite3* db = 0;
+void sql(const string& q) { char* e = 0; if (sqlite3_exec(db, q.c_str(), 0, 0, &e) != SQLITE_OK) { cout << "DB error: " << (e ? e : "") << "\n"; sqlite3_free(e); } }
+void runSql(const char* q, const vector<string>& args) {          // INSERT (? = safe parameter)
+    sqlite3_stmt* st;
+    if (sqlite3_prepare_v2(db, q, -1, &st, 0) != SQLITE_OK) { cout << "DB error (prepare)\n"; return; }
+    for (size_t i = 0; i < args.size(); i++) sqlite3_bind_text(st, (int)i + 1, args[i].c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_step(st); sqlite3_finalize(st);
+}
+vector<vector<string>> querySql(const char* q) {                   // SELECT -> rows of text
+    vector<vector<string>> rows; sqlite3_stmt* st;
+    if (sqlite3_prepare_v2(db, q, -1, &st, 0) != SQLITE_OK) return rows;
+    int n = sqlite3_column_count(st);
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        vector<string> r;
+        for (int i = 0; i < n; i++) { const unsigned char* t = sqlite3_column_text(st, i); r.push_back(t ? (const char*)t : ""); }
+        rows.push_back(r);
+    }
+    sqlite3_finalize(st); return rows;
+}
+void openDb() {
+    if (sqlite3_open("parking.db", &db) != SQLITE_OK) { cout << "Could not open the database.\n"; exit(1); }
+    sql("CREATE TABLE IF NOT EXISTS Vehicles(Vehicle_ID TEXT PRIMARY KEY, Owner_Name TEXT, Registration_Number TEXT UNIQUE, Vehicle_Type TEXT);");
+}
+void saveAll() {                       // after every change: memory -> database
+    sql("BEGIN;DELETE FROM Vehicles;");
+    for (auto& v : bst.all()) runSql("INSERT INTO Vehicles VALUES(?,?,?,?)", { v.id, v.owner, v.no, v.type });
+    sql("COMMIT;");
+}
+void loadAll() {                       // at program start: database -> memory (BST)
+    for (auto& r : querySql("SELECT Vehicle_ID,Owner_Name,Registration_Number,Vehicle_Type FROM Vehicles")) {
+        bst.insert({ r[0], r[1], r[2], r[3] });
+        seqNo = max(seqNo, atoi(r[0].c_str() + 1) + 1);       // next ID: V001, V002 ...
+    }
+}
+
 // ---------- operations ----------
 string registerVehicle(string owner, string no, string type) {
     no = norm(no);
@@ -106,15 +144,16 @@ string registerVehicle(string owner, string no, string type) {
     if (bst.find(no)) return "This vehicle number is already registered.";
     char b[10]; snprintf(b, 10, "V%03d", seqNo++);
     bst.insert({ b, owner, no, type });
+    saveAll();
     return string("Registered. Unique ID: ") + b;
 }
 string deleteVehicle(string id) {
-    for (auto& v : bst.all()) if (v.id == id) { bst.remove(v.no); return "Vehicle deleted successfully."; }
+    for (auto& v : bst.all()) if (v.id == id) { bst.remove(v.no); saveAll(); return "Vehicle deleted."; }
     return "Vehicle ID not found.";
 }
 string searchVehicle(string no) {
     no = norm(no); Vehicle* v = bst.find(no);          // BST search
-    if (!v) return "Vehicle not found.";
+    if (!v) return "Not found.";
     return "ID: " + v->id + "\nOwner: " + v->owner + "\nType: " + v->type;
 }
 
@@ -131,7 +170,7 @@ string adminPage(const string& msg) {
 // ---------- routing ----------
 string route(const string& path, map<string, string>& q, bool& admin, bool& setCookie, bool& clearCookie) {
     if (path == "/") return makePage(mapHtml());
-    if (path == "/gate1" || path == "/gate2") return makePage("<div class=card><h2>Gate page</h2>Entry/Exit Stage 4 mein banega.</div>" + mapHtml());
+    if (path == "/gate1" || path == "/gate2") return makePage("<div class=card><h2>Gate page</h2>Entry and exit will be added in Stage 5.</div>" + mapHtml());
     if (path == "/search") {
         string r = q.count("no") ? searchVehicle(q["no"]) : "";
         return makePage("<div class=card><h2>Search vehicle (BST)</h2><form action='/search'><input name=no placeholder='Vehicle number' required><button>Search</button></form>" + box(r) + "</div>");
@@ -143,16 +182,17 @@ string route(const string& path, map<string, string>& q, bool& admin, bool& setC
             "<form action='/admin/login'><input type=password name=pin placeholder='PIN' required><button>Login</button></form></div>");
     }
     if (path.rfind("/a/", 0) == 0) {
-        if (!admin) return makePage("<div class=card>Please <a href='/admin'>log in as Admin</a>first..</div>");
+        if (!admin) return makePage("<div class=card>Please <a href='/admin'>log in as admin</a> first.</div>");
         string a = path.substr(3);
         if (a == "logout") { clearCookie = true; admin = false; return makePage("<div class=card>Logged out.</div>"); }
         if (a == "register") return adminPage(registerVehicle(q["owner"], q["no"], q["type"]));
         if (a == "delete") return adminPage(deleteVehicle(q["id"]));
     }
-    return makePage("<div class=card>Page Not found.</div>");
+    return makePage("<div class=card>Page not found.</div>");
 }
 
 int main() {
+    openDb(); loadAll();
 #ifdef _WIN32
     WSADATA w; WSAStartup(MAKEWORD(2, 2), &w);
 #endif
@@ -161,7 +201,7 @@ int main() {
     sockaddr_in a; memset(&a, 0, sizeof(a));
     a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_ANY); a.sin_port = htons(PORT);
     if (bind(s, (sockaddr*)&a, sizeof(a)) != 0 || listen(s, 10) != 0) { cout << "Port is already in use.\n"; return 1; }
-    cout << "Server running at:: http://localhost:" << PORT << "\n";
+    cout << "Server running at: http://localhost:" << PORT << "\n";
 #ifdef _WIN32
     ShellExecuteA(0, "open", ("http://localhost:" + to_string(PORT)).c_str(), 0, 0, SW_SHOWNORMAL);
 #endif
