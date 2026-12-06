@@ -1,4 +1,4 @@
-// STAGE 6: Waiting queue (Queue), parking history + fee (Linked List) and sorting (Bubble / Insertion Sort).
+// STAGE 7: Wanted vehicles, slot blocking, Undo (Stack) and reports.
 #ifdef _WIN32
 #define NOMINMAX
 #define _CRT_SECURE_NO_WARNINGS
@@ -67,12 +67,14 @@ public:
     vector<Vehicle> all() { vector<Vehicle> o; in(root, o); return o; }
 } bst;
 int seqNo = 1;
+vector<pair<string, string>> wanted;     // wanted vehicles: number, note
 
 // ---------- QUEUE (linked): waiting vehicles, first in first out ----------
 struct QNode { string no; int gate; QNode* next; };
 class WaitQueue {
     QNode* f = 0, * r = 0;
 public:
+    void enqueueFront(const string& no, int g) { QNode* n = new QNode{ no, g, f }; f = n; if (!r) r = n; }
     void enqueue(const string& no, int g) { QNode* n = new QNode{ no, g, 0 }; if (!r) f = r = n; else { r->next = n; r = n; } }
     bool contains(const string& no) { for (QNode* p = f; p; p = p->next) if (p->no == no) return true; return false; }
     bool remove(const string& no) {
@@ -106,8 +108,24 @@ bool removeRecAt(int idx) {                      // idx starts from 1
     if (p == tail) tail = prev;
     delete p; return true;
 }
+void removeLastRec() {
+    if (!head) return;
+    if (head == tail) { delete head; head = tail = 0; return; }
+    Rec* p = head; while (p->next != tail) p = p->next;
+    delete tail; tail = p; p->next = 0;
+}
 bool markPaid(int idx) { Rec* p = head; for (int i = 1; p && i < idx; i++) p = p->next; if (!p) return false; p->paid = true; return true; }
 vector<Rec> recsCopy() { vector<Rec> v; for (Rec* p = head; p; p = p->next) v.push_back(*p); return v; }
+
+// ---------- STACK: undo of recent operations (last in first out) ----------
+struct Op { char kind; string no; int slot; int gate; time_t t; };   // R = register, E = entry, Q = entry from queue, X = exit
+class UndoStack {
+    vector<Op> a;
+public:
+    void push(Op o) { if (a.size() >= 100) a.erase(a.begin()); a.push_back(o); }
+    bool pop(Op& o) { if (a.empty()) return false; o = a.back(); a.pop_back(); return true; }
+    bool peek(Op& o) { if (a.empty()) return false; o = a.back(); return true; }
+} undoSt;
 
 // ---------- SORTING: Bubble Sort and Insertion Sort ----------
 typedef bool (*Cmp)(const Rec&, const Rec&);
@@ -168,11 +186,12 @@ string makePage(const string& body) {
         ".map{display:flex;gap:8px}.lv{flex:1;border:1px solid #ddd;border-radius:8px;padding:5px;text-align:center;font-size:13px}"
         ".s{border-radius:5px;padding:5px 0;margin:3px 0}.free{background:#d9f2e1}.occ{background:#f8d7d7}.blk{background:#ccc}"
         ".msg{padding:10px;border-radius:8px;background:#eef;border:1px solid #99c;margin:10px 0}"
+        ".msg.bad{background:#b42318;color:#fff;font-weight:bold;border-color:#b42318}"
         "table{border-collapse:collapse;width:100%;font-size:13px}td,th{border-bottom:1px solid #ddd;padding:5px;text-align:left}"
         "input,select,button{padding:8px;margin:3px 0;font-size:14px}input{width:95%}button{background:#1d6fe8;color:#fff;border:0;border-radius:6px}</style>"
         "</head><body><h1>Smart Parking System</h1>" + nav + body + "</body></html>";
 }
-string box(const string& m) { if (m.empty()) return ""; string h; for (char c : esc(m)) { if (c == '\n') h += "<br>"; else h += c; } return "<div class=msg>" + h + "</div>"; }
+string box(const string& m) { if (m.empty()) return ""; string h; for (char c : esc(m)) { if (c == '\n') h += "<br>"; else h += c; } return string("<div class='msg") + (m.find("WANTED") != string::npos ? " bad" : "") + "'>" + h + "</div>"; }
 
 string mapHtml() {
     int fc = 0, fb = 0;
@@ -216,10 +235,12 @@ void openDb() {
     sql("CREATE TABLE IF NOT EXISTS Vehicles(Vehicle_ID TEXT PRIMARY KEY, Owner_Name TEXT, Registration_Number TEXT UNIQUE, Vehicle_Type TEXT);"
         "CREATE TABLE IF NOT EXISTS ActiveParking(Slot_Index INTEGER PRIMARY KEY, Registration_Number TEXT, Entry_Time INTEGER, Gate_Used INTEGER);"
         "CREATE TABLE IF NOT EXISTS WaitingList(Waiting_ID INTEGER PRIMARY KEY AUTOINCREMENT, Registration_Number TEXT, Gate_Used INTEGER);"
-        "CREATE TABLE IF NOT EXISTS ParkingRecords(Record_ID INTEGER PRIMARY KEY AUTOINCREMENT, Registration_Number TEXT, Slot_Index INTEGER, Entry_Time INTEGER, Exit_Time INTEGER, Parking_Fee INTEGER, Paid INTEGER);");
+        "CREATE TABLE IF NOT EXISTS ParkingRecords(Record_ID INTEGER PRIMARY KEY AUTOINCREMENT, Registration_Number TEXT, Slot_Index INTEGER, Entry_Time INTEGER, Exit_Time INTEGER, Parking_Fee INTEGER, Paid INTEGER);"
+        "CREATE TABLE IF NOT EXISTS WantedVehicles(Registration_Number TEXT PRIMARY KEY, Note TEXT);"
+        "CREATE TABLE IF NOT EXISTS BlockedSlots(Slot_Index INTEGER PRIMARY KEY);");
 }
 void saveAll() {                       // after every change: memory -> database
-    sql("BEGIN;DELETE FROM Vehicles;DELETE FROM ActiveParking;DELETE FROM WaitingList;DELETE FROM ParkingRecords;");
+    sql("BEGIN;DELETE FROM Vehicles;DELETE FROM ActiveParking;DELETE FROM WaitingList;DELETE FROM ParkingRecords;DELETE FROM WantedVehicles;DELETE FROM BlockedSlots;");
     for (auto& v : bst.all()) runSql("INSERT INTO Vehicles VALUES(?,?,?,?)", { v.id, v.owner, v.no, v.type });
     for (int i = 0; i < NSLOTS; i++)
         if (!occ[i].empty()) runSql("INSERT INTO ActiveParking VALUES(?,?,?,?)", { to_string(i), occ[i], to_string((long long)occTime[i]), to_string(occGate[i]) });
@@ -227,6 +248,8 @@ void saveAll() {                       // after every change: memory -> database
     for (Rec* p = head; p; p = p->next)
         runSql("INSERT INTO ParkingRecords(Registration_Number,Slot_Index,Entry_Time,Exit_Time,Parking_Fee,Paid) VALUES(?,?,?,?,?,?)",
             { p->no, to_string(p->slot), to_string((long long)p->in), to_string((long long)p->out), to_string(p->fee), p->paid ? "1" : "0" });
+    for (auto& w : wanted) runSql("INSERT OR REPLACE INTO WantedVehicles VALUES(?,?)", { w.first, w.second });
+    for (int i = 0; i < NSLOTS; i++) if (blocked[i]) runSql("INSERT INTO BlockedSlots VALUES(?)", { to_string(i) });
     sql("COMMIT;");
 }
 void loadAll() {                       // at program start: database -> memory (BST)
@@ -241,15 +264,25 @@ void loadAll() {                       // at program start: database -> memory (
     for (auto& r : querySql("SELECT Registration_Number,Gate_Used FROM WaitingList ORDER BY Waiting_ID")) waitQ.enqueue(r[0], atoi(r[1].c_str()));
     for (auto& r : querySql("SELECT Registration_Number,Slot_Index,Entry_Time,Exit_Time,Parking_Fee,Paid FROM ParkingRecords ORDER BY Record_ID"))
         addRec({ r[0], atoi(r[1].c_str()), atoll(r[2].c_str()), atoll(r[3].c_str()), atoi(r[4].c_str()), r[5] == "1", 0 });
+    for (auto& r : querySql("SELECT Registration_Number,Note FROM WantedVehicles")) wanted.push_back({ r[0], r[1] });
+    for (auto& r : querySql("SELECT Slot_Index FROM BlockedSlots")) { int i = atoi(r[0].c_str()); if (i >= 0 && i < NSLOTS) blocked[i] = true; }
 }
 
 // ---------- operations ----------
+// Returns an alert message if this vehicle number is on the wanted list, otherwise "".
+string wantedAlert(const string& no) {
+    for (auto& w : wanted) if (w.first == no)
+        return "WANTED VEHICLE: " + no + (w.second.empty() ? "" : "\nNote: " + w.second) + "\nPlease inform security immediately. Operation stopped.";
+    return "";
+}
+
 string registerVehicle(string owner, string no, string type) {
     no = norm(no);
     if (owner.empty() || no.empty() || (type != "car" && type != "bike")) return "Invalid input.";
     if (bst.find(no)) return "This vehicle number is already registered.";
     char b[10]; snprintf(b, 10, "V%03d", seqNo++);
     bst.insert({ b, owner, no, type });
+    undoSt.push({ 'R', no, 0, 0, 0 });
     saveAll();
     return string("Registered. Unique ID: ") + b;
 }
@@ -261,23 +294,28 @@ string deleteVehicle(string id) {
     return "Vehicle ID not found.";
 }
 string searchVehicle(string no) {
-    no = norm(no); Vehicle* v = bst.find(no);          // BST search
+    no = norm(no);
+    string w = wantedAlert(no); if (!w.empty()) return w;
+    Vehicle* v = bst.find(no);          // BST search
     if (!v) return "Not found.";
     return "ID: " + v->id + "\nOwner: " + v->owner + "\nType: " + v->type;
 }
 
 // Assign the nearest free slot (Graph + BFS). Returns the message, or "" if no slot is free.
-string assignSlot(Vehicle* v, int gate) {
+string assignSlot(Vehicle* v, int gate, bool fromQueue = false) {
     vector<int> p = bfs(gate - 1, v->type == "car");
     if (p.empty()) return "";
     int s = p.back() - 6;
     occ[s] = v->no; occTime[s] = time(0); occGate[s] = gate;
+    undoSt.push({ fromQueue ? 'Q' : 'E', v->no, s, gate, 0 });
     string r = v->no + ": slot assigned " + slotName(s) + " (" + to_string(p.size() - 1) + " steps)\nShortest path: ";
     for (size_t i = 0; i < p.size(); i++) r += nodeName(p[i]) + (i + 1 < p.size() ? " -> " : "");
     return r;
 }
 string doEntry(int gate, string no) {
-    no = norm(no); Vehicle* v = bst.find(no);
+    no = norm(no);
+    string w = wantedAlert(no); if (w.size()) return w;
+    Vehicle* v = bst.find(no);
     if (!v) return "Vehicle is not registered. Please register it through the admin.";
     if (slotOf(no) >= 0) return "This vehicle is already in slot " + slotName(slotOf(no)) + ".";
     if (waitQ.contains(no)) return "This vehicle is already in the waiting queue.";
@@ -286,16 +324,19 @@ string doEntry(int gate, string no) {
     saveAll(); return r;
 }
 string doExit(string no) {
-    no = norm(no); int s = slotOf(no);
+    no = norm(no);
+    string w = wantedAlert(no); if (w.size()) return w;
+    int s = slotOf(no);
     if (s < 0) return "Verification failed: this vehicle is not in any active slot.";
     Vehicle* v = bst.find(no);
     time_t now = time(0);
     int hrs = max(1, (int)((now - occTime[s] + UNIT - 1) / UNIT)), fee = hrs * rateOf(v ? v->type : "car");
     addRec({ no, s, occTime[s], now, fee, false, 0 });             // Linked List: history record
+    undoSt.push({ 'X', no, s, occGate[s], occTime[s] });
     occ[s] = "";
     string r = "Verified. Slot " + slotName(s) + " is now free.\nParking time: " + to_string(hrs) + " hr. Fee: Rs " + to_string(fee) + " (Unpaid).";
     string wn; int wg;
-    if (waitQ.dequeueType(isCarSlot(s), wn, wg)) r += "\n\nNext vehicle from the waiting queue:\n" + assignSlot(bst.find(wn), wg);   // Queue: dequeue
+    if (waitQ.dequeueType(isCarSlot(s), wn, wg)) r += "\n\nNext vehicle from the waiting queue:\n" + assignSlot(bst.find(wn), wg, true);   // Queue: dequeue
     saveAll(); return r;
 }
 string leaveQueue(string no) { no = norm(no); string r = waitQ.remove(no) ? "Removed from the queue." : "This vehicle is not in the queue."; saveAll(); return r; }
@@ -327,6 +368,52 @@ string historyHtml(const string& sortBy, bool admin) {
     return h + "</table></div>";
 }
 
+string blockSlot(string s, bool on) {
+    s = norm(s); int idx = -1;
+    for (int i = 0; i < NSLOTS; i++) if (slotName(i) == s) idx = i;
+    if (idx < 0) return "Invalid slot. Use A1 to D5.";
+    if (on && !occ[idx].empty()) return "The slot is currently occupied.";
+    blocked[idx] = on; saveAll();
+    return on ? "Slot blocked for maintenance." : "Slot unblocked.";
+}
+string undoLast() {                                                // Stack: pop the latest operation and reverse it
+    Op o; if (!undoSt.pop(o)) return "Nothing to undo.";
+    if (o.kind == 'R') {
+        if (slotOf(o.no) >= 0 || waitQ.contains(o.no)) return "Cannot undo: the vehicle is parked or waiting.";
+        bst.remove(o.no); saveAll(); return "Registration undone.";
+    }
+    if (o.kind == 'E' || o.kind == 'Q') {
+        if (occ[o.slot] != o.no) return "Cannot undo this entry.";
+        occ[o.slot] = "";
+        if (o.kind == 'Q') waitQ.enqueueFront(o.no, o.gate);       // goes back to the front of the queue
+        saveAll(); return o.kind == 'Q' ? "Entry undone. The vehicle is back at the front of the queue." : "Entry undone.";
+    }
+    if (!occ[o.slot].empty()) return "Cannot undo: the slot now belongs to another vehicle.";
+    occ[o.slot] = o.no; occTime[o.slot] = o.t; occGate[o.slot] = o.gate; removeLastRec();
+    saveAll(); return "Exit undone.";
+}
+string reportHtml() {
+    time_t now = time(0); tm today = *localtime(&now); int todayFee = 0, total = 0, unpaid = 0, cnt[4] = { 0, 0, 0, 0 };
+    for (Rec* p = head; p; p = p->next) {
+        total += p->fee; if (!p->paid) unpaid += p->fee; cnt[p->slot / 5]++;
+        tm t = *localtime(&p->out); if (t.tm_yday == today.tm_yday && t.tm_year == today.tm_year) todayFee += p->fee;
+    }
+    for (int i = 0; i < NSLOTS; i++) if (!occ[i].empty()) cnt[i / 5]++;
+    int top = max_element(cnt, cnt + 4) - cnt;
+    return "Today's earnings: <b>Rs " + to_string(todayFee) + "</b><br>Total earnings: <b>Rs " + to_string(total) + "</b><br>Unpaid: <b>Rs " + to_string(unpaid) +
+        "</b><br>Busiest level: <b>" + string(1, 'A' + top) + "</b> (A:" + to_string(cnt[0]) + " B:" + to_string(cnt[1]) + " C:" + to_string(cnt[2]) + " D:" + to_string(cnt[3]) + ")";
+}
+string toolsHtml() {
+    string h = "<div class=card><h2>Wanted vehicles</h2><form action='/a/wanted_add'><input name=no placeholder='Vehicle number' required><input name=note placeholder='Note (optional)'><button>Mark as wanted</button></form>";
+    for (size_t i = 0; i < wanted.size(); i++) h += "<div class='msg bad'>WANTED: " + esc(wanted[i].first) + " " + esc(wanted[i].second) + " <a href='/a/wanted_del?i=" + to_string(i) + "' style='color:#fff'>[remove]</a></div>";
+    h += "</div><div class=card><h2>Block / unblock a slot (maintenance)</h2><form action='/a/block'><select name=slot>";
+    for (int i = 0; i < NSLOTS; i++) h += "<option>" + slotName(i) + "</option>";
+    h += "</select><select name=on><option value=1>Block</option><option value=0>Unblock</option></select><button>Apply</button></form></div>";
+    Op o; string u = undoSt.peek(o) ? string("Undo last operation (") + (o.kind == 'R' ? "register" : o.kind == 'X' ? "exit" : "entry") + " of " + esc(o.no) + ")" : "Nothing to undo";
+    h += "<div class=card><h2>Undo (Stack)</h2><a href='/a/undo'>[" + u + "]</a></div><div class=card><h2>Reports</h2>" + reportHtml() + "</div>";
+    return h;
+}
+
 string gatePage(int g, const string& msg) {
     string n = to_string(g);
     return makePage("<div class=card><h2>Gate " + n + "</h2>" + box(msg) +
@@ -341,7 +428,7 @@ string adminPage(const string& msg) {
         "<button>Register</button></form>"
         "<h3>Registered vehicles (BST in-order)</h3><table><tr><th>ID</th><th>Owner</th><th>Number</th><th>Type</th><th></th></tr>";
     for (auto& v : bst.all()) h += "<tr><td>" + v.id + "</td><td>" + esc(v.owner) + "</td><td>" + esc(v.no) + "</td><td>" + v.type + "</td><td><a href='/a/delete?id=" + v.id + "'>[delete]</a></td></tr>";
-    return makePage(h + "</table></div>" + parkedHtml(true) + historyHtml("", true));
+    return makePage(h + "</table></div>" + toolsHtml() + parkedHtml(true) + historyHtml("", true));
 }
 
 // ---------- routing ----------
@@ -371,6 +458,10 @@ string route(const string& path, map<string, string>& q, bool& admin, bool& setC
         if (a == "delete") return adminPage(deleteVehicle(q["id"]));
         if (a == "paid") { markPaid(atoi(q["i"].c_str())); saveAll(); return adminPage("Marked as paid."); }
         if (a == "delrec") { removeRecAt(atoi(q["i"].c_str())); saveAll(); return adminPage("History record deleted."); }
+        if (a == "wanted_add") { string n = norm(q["no"]); if (n.empty()) return adminPage("Enter a vehicle number."); wanted.push_back({ n, q["note"] }); saveAll(); return adminPage("Added to the wanted list."); }
+        if (a == "wanted_del") { size_t i = (size_t)atoi(q["i"].c_str()); if (i < wanted.size()) wanted.erase(wanted.begin() + i); saveAll(); return adminPage("Removed from the wanted list."); }
+        if (a == "block") return adminPage(blockSlot(q["slot"], q["on"] == "1"));
+        if (a == "undo") return adminPage(undoLast());
         if (a == "qremove") return adminPage(leaveQueue(q["no"]));
     }
     return makePage("<div class=card>Page not found.</div>");
