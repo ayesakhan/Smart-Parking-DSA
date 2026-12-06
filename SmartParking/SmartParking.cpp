@@ -1,4 +1,4 @@
-// STAGE 5: Entry with shortest path (Graph + BFS) and Exit with verification. Active parking is saved in the database.
+// STAGE 6: Waiting queue (Queue), parking history + fee (Linked List) and sorting (Bubble / Insertion Sort).
 #ifdef _WIN32
 #define NOMINMAX
 #define _CRT_SECURE_NO_WARNINGS
@@ -29,6 +29,8 @@ using namespace std;
 const int PORT = 8080;
 const int NSLOTS = 20;
 const string ADMIN_PIN = "1234";
+const int UNIT = 60;          // DEMO: 60 seconds = 1 "hour". Use 3600 for real hours.
+int rateOf(const string& type) { return type == "car" ? 50 : 20; }   // Rs per hour
 
 // ---------- ARRAY: 20 parking slots ----------
 string occ[NSLOTS];
@@ -65,6 +67,57 @@ public:
     vector<Vehicle> all() { vector<Vehicle> o; in(root, o); return o; }
 } bst;
 int seqNo = 1;
+
+// ---------- QUEUE (linked): waiting vehicles, first in first out ----------
+struct QNode { string no; int gate; QNode* next; };
+class WaitQueue {
+    QNode* f = 0, * r = 0;
+public:
+    void enqueue(const string& no, int g) { QNode* n = new QNode{ no, g, 0 }; if (!r) f = r = n; else { r->next = n; r = n; } }
+    bool contains(const string& no) { for (QNode* p = f; p; p = p->next) if (p->no == no) return true; return false; }
+    bool remove(const string& no) {
+        QNode* prev = 0, * p = f;
+        while (p && p->no != no) { prev = p; p = p->next; }
+        if (!p) return false;
+        if (prev) prev->next = p->next; else f = p->next;
+        if (p == r) r = prev;
+        delete p; return true;
+    }
+    // dequeue: the first waiting vehicle of this type (car or bike)
+    bool dequeueType(bool car, string& no, int& g) {
+        for (QNode* p = f; p; p = p->next) {
+            Vehicle* v = bst.find(p->no);
+            if (v && ((v->type == "car") == car)) { no = p->no; g = p->gate; remove(no); return true; }
+        }
+        return false;
+    }
+    vector<pair<string, int>> items() { vector<pair<string, int>> o; for (QNode* p = f; p; p = p->next) o.push_back({ p->no, p->gate }); return o; }
+} waitQ;
+
+// ---------- LINKED LIST: parking history ----------
+struct Rec { string no; int slot; time_t in, out; int fee; bool paid; Rec* next; };
+Rec* head = 0, * tail = 0;
+void addRec(const Rec& x) { Rec* n = new Rec(x); n->next = 0; if (!head) head = tail = n; else { tail->next = n; tail = n; } }
+bool removeRecAt(int idx) {                      // idx starts from 1
+    Rec* prev = 0, * p = head; int i = 1;
+    while (p && i < idx) { prev = p; p = p->next; i++; }
+    if (!p) return false;
+    if (prev) prev->next = p->next; else head = p->next;
+    if (p == tail) tail = prev;
+    delete p; return true;
+}
+bool markPaid(int idx) { Rec* p = head; for (int i = 1; p && i < idx; i++) p = p->next; if (!p) return false; p->paid = true; return true; }
+vector<Rec> recsCopy() { vector<Rec> v; for (Rec* p = head; p; p = p->next) v.push_back(*p); return v; }
+
+// ---------- SORTING: Bubble Sort and Insertion Sort ----------
+typedef bool (*Cmp)(const Rec&, const Rec&);
+void bubbleSort(vector<Rec>& a, Cmp gt) { for (size_t i = 0; i < a.size(); i++) for (size_t j = 0; j + 1 < a.size() - i; j++) if (gt(a[j], a[j + 1])) swap(a[j], a[j + 1]); }
+void insertionSort(vector<Rec>& a, Cmp gt) { for (size_t i = 1; i < a.size(); i++) { Rec x = a[i]; int j = (int)i - 1; while (j >= 0 && gt(a[j], x)) { a[j + 1] = a[j]; j--; } a[j + 1] = x; } }
+bool gtNo(const Rec& a, const Rec& b) { return a.no > b.no; }
+bool gtFee(const Rec& a, const Rec& b) { return a.fee > b.fee; }
+bool gtDur(const Rec& a, const Rec& b) { return (a.out - a.in) > (b.out - b.in); }
+bool gtIn(const Rec& a, const Rec& b) { return a.in > b.in; }
+string tstr(time_t t) { char b[20]; strftime(b, 20, "%d-%m %H:%M:%S", localtime(&t)); return b; }
 
 // ---------- small helper functions ----------
 string norm(string s) { string o; for (char c : s) if (!isspace((unsigned char)c)) o += toupper((unsigned char)c); return o; }
@@ -106,7 +159,7 @@ int slotOf(const string& no) { for (int i = 0; i < NSLOTS; i++) if (occ[i] == no
 
 // ---------- page design ----------
 string makePage(const string& body) {
-    string nav = "<div class=nav><a href='/'>Home</a><a href='/gate1'>Gate 1</a><a href='/gate2'>Gate 2</a><a href='/search'>Search</a><a href='/admin'>Admin</a></div>";
+    string nav = "<div class=nav><a href='/'>Home</a><a href='/gate1'>Gate 1</a><a href='/gate2'>Gate 2</a><a href='/history'>History</a><a href='/search'>Search</a><a href='/admin'>Admin</a></div>";
     return "<!DOCTYPE html><html><head><meta charset=utf-8>"
         "<meta name=viewport content='width=device-width,initial-scale=1'>"
         "<style>body{font-family:Arial;max-width:800px;margin:auto;padding:10px;background:#f4f6f8}"
@@ -161,13 +214,19 @@ vector<vector<string>> querySql(const char* q) {                   // SELECT -> 
 void openDb() {
     if (sqlite3_open("parking.db", &db) != SQLITE_OK) { cout << "Could not open the database.\n"; exit(1); }
     sql("CREATE TABLE IF NOT EXISTS Vehicles(Vehicle_ID TEXT PRIMARY KEY, Owner_Name TEXT, Registration_Number TEXT UNIQUE, Vehicle_Type TEXT);"
-        "CREATE TABLE IF NOT EXISTS ActiveParking(Slot_Index INTEGER PRIMARY KEY, Registration_Number TEXT, Entry_Time INTEGER, Gate_Used INTEGER);");
+        "CREATE TABLE IF NOT EXISTS ActiveParking(Slot_Index INTEGER PRIMARY KEY, Registration_Number TEXT, Entry_Time INTEGER, Gate_Used INTEGER);"
+        "CREATE TABLE IF NOT EXISTS WaitingList(Waiting_ID INTEGER PRIMARY KEY AUTOINCREMENT, Registration_Number TEXT, Gate_Used INTEGER);"
+        "CREATE TABLE IF NOT EXISTS ParkingRecords(Record_ID INTEGER PRIMARY KEY AUTOINCREMENT, Registration_Number TEXT, Slot_Index INTEGER, Entry_Time INTEGER, Exit_Time INTEGER, Parking_Fee INTEGER, Paid INTEGER);");
 }
 void saveAll() {                       // after every change: memory -> database
-    sql("BEGIN;DELETE FROM Vehicles;DELETE FROM ActiveParking;");
+    sql("BEGIN;DELETE FROM Vehicles;DELETE FROM ActiveParking;DELETE FROM WaitingList;DELETE FROM ParkingRecords;");
     for (auto& v : bst.all()) runSql("INSERT INTO Vehicles VALUES(?,?,?,?)", { v.id, v.owner, v.no, v.type });
     for (int i = 0; i < NSLOTS; i++)
         if (!occ[i].empty()) runSql("INSERT INTO ActiveParking VALUES(?,?,?,?)", { to_string(i), occ[i], to_string((long long)occTime[i]), to_string(occGate[i]) });
+    for (auto& q : waitQ.items()) runSql("INSERT INTO WaitingList(Registration_Number,Gate_Used) VALUES(?,?)", { q.first, to_string(q.second) });
+    for (Rec* p = head; p; p = p->next)
+        runSql("INSERT INTO ParkingRecords(Registration_Number,Slot_Index,Entry_Time,Exit_Time,Parking_Fee,Paid) VALUES(?,?,?,?,?,?)",
+            { p->no, to_string(p->slot), to_string((long long)p->in), to_string((long long)p->out), to_string(p->fee), p->paid ? "1" : "0" });
     sql("COMMIT;");
 }
 void loadAll() {                       // at program start: database -> memory (BST)
@@ -179,6 +238,9 @@ void loadAll() {                       // at program start: database -> memory (
         int i = atoi(r[0].c_str());
         if (i >= 0 && i < NSLOTS) { occ[i] = r[1]; occTime[i] = atoll(r[2].c_str()); occGate[i] = atoi(r[3].c_str()); }
     }
+    for (auto& r : querySql("SELECT Registration_Number,Gate_Used FROM WaitingList ORDER BY Waiting_ID")) waitQ.enqueue(r[0], atoi(r[1].c_str()));
+    for (auto& r : querySql("SELECT Registration_Number,Slot_Index,Entry_Time,Exit_Time,Parking_Fee,Paid FROM ParkingRecords ORDER BY Record_ID"))
+        addRec({ r[0], atoi(r[1].c_str()), atoll(r[2].c_str()), atoll(r[3].c_str()), atoi(r[4].c_str()), r[5] == "1", 0 });
 }
 
 // ---------- operations ----------
@@ -194,7 +256,7 @@ string registerVehicle(string owner, string no, string type) {
 string deleteVehicle(string id) {
     for (auto& v : bst.all()) if (v.id == id) {
         if (slotOf(v.no) >= 0) return "Vehicle is currently parked. Please exit it first.";
-        bst.remove(v.no); saveAll(); return "Vehicle deleted.";
+        waitQ.remove(v.no); bst.remove(v.no); saveAll(); return "Vehicle deleted.";
     }
     return "Vehicle ID not found.";
 }
@@ -204,30 +266,72 @@ string searchVehicle(string no) {
     return "ID: " + v->id + "\nOwner: " + v->owner + "\nType: " + v->type;
 }
 
+// Assign the nearest free slot (Graph + BFS). Returns the message, or "" if no slot is free.
+string assignSlot(Vehicle* v, int gate) {
+    vector<int> p = bfs(gate - 1, v->type == "car");
+    if (p.empty()) return "";
+    int s = p.back() - 6;
+    occ[s] = v->no; occTime[s] = time(0); occGate[s] = gate;
+    string r = v->no + ": slot assigned " + slotName(s) + " (" + to_string(p.size() - 1) + " steps)\nShortest path: ";
+    for (size_t i = 0; i < p.size(); i++) r += nodeName(p[i]) + (i + 1 < p.size() ? " -> " : "");
+    return r;
+}
 string doEntry(int gate, string no) {
     no = norm(no); Vehicle* v = bst.find(no);
     if (!v) return "Vehicle is not registered. Please register it through the admin.";
     if (slotOf(no) >= 0) return "This vehicle is already in slot " + slotName(slotOf(no)) + ".";
-    vector<int> p = bfs(gate - 1, v->type == "car");              // Graph + BFS
-    if (p.empty()) return "All slots of this type are full. (The waiting queue will be added in Stage 6.)";
-    int s = p.back() - 6;
-    occ[s] = no; occTime[s] = time(0); occGate[s] = gate; saveAll();
-    string r = "Slot assigned: " + slotName(s) + " (" + to_string(p.size() - 1) + " steps)\nShortest path: ";
-    for (size_t i = 0; i < p.size(); i++) r += nodeName(p[i]) + (i + 1 < p.size() ? " -> " : "");
-    return r;
+    if (waitQ.contains(no)) return "This vehicle is already in the waiting queue.";
+    string r = assignSlot(v, gate);
+    if (r.empty()) { waitQ.enqueue(no, gate); saveAll(); return "All slots of this type are full. You have been added to the waiting queue."; }
+    saveAll(); return r;
 }
 string doExit(string no) {
     no = norm(no); int s = slotOf(no);
     if (s < 0) return "Verification failed: this vehicle is not in any active slot.";
-    occ[s] = ""; saveAll();
-    return "Verified. Slot " + slotName(s) + " is now free. Thank you!";
+    Vehicle* v = bst.find(no);
+    time_t now = time(0);
+    int hrs = max(1, (int)((now - occTime[s] + UNIT - 1) / UNIT)), fee = hrs * rateOf(v ? v->type : "car");
+    addRec({ no, s, occTime[s], now, fee, false, 0 });             // Linked List: history record
+    occ[s] = "";
+    string r = "Verified. Slot " + slotName(s) + " is now free.\nParking time: " + to_string(hrs) + " hr. Fee: Rs " + to_string(fee) + " (Unpaid).";
+    string wn; int wg;
+    if (waitQ.dequeueType(isCarSlot(s), wn, wg)) r += "\n\nNext vehicle from the waiting queue:\n" + assignSlot(bst.find(wn), wg);   // Queue: dequeue
+    saveAll(); return r;
+}
+string leaveQueue(string no) { no = norm(no); string r = waitQ.remove(no) ? "Removed from the queue." : "This vehicle is not in the queue."; saveAll(); return r; }
+
+string parkedHtml(bool admin) {
+    string h = "<div class=card><h2>Currently parked</h2><table><tr><th>Vehicle</th><th>Slot</th><th>Since</th><th>Bill now</th></tr>";
+    for (int i = 0; i < NSLOTS; i++) if (!occ[i].empty()) {
+        Vehicle* v = bst.find(occ[i]); int hrs = max(1, (int)((time(0) - occTime[i] + UNIT - 1) / UNIT));
+        h += "<tr><td>" + esc(occ[i]) + "</td><td>" + slotName(i) + "</td><td>" + tstr(occTime[i]) + "</td><td>Rs " + to_string(hrs * rateOf(v ? v->type : "car")) + "</td></tr>";
+    }
+    h += "</table></div><div class=card><h2>Waiting queue (FIFO)</h2>"; int n = 1;
+    for (auto& q : waitQ.items()) h += to_string(n++) + ". " + esc(q.first) + (admin ? " <a href='/a/qremove?no=" + q.first + "'>[remove]</a>" : "") + "<br>";
+    return h + (n == 1 ? "(empty)" : "") + "</div>";
+}
+string historyHtml(const string& sortBy, bool admin) {
+    vector<Rec> v = recsCopy();
+    if (!admin) {
+        if (sortBy == "no") bubbleSort(v, gtNo); else if (sortBy == "fee") bubbleSort(v, gtFee);
+        else if (sortBy == "dur") insertionSort(v, gtDur); else insertionSort(v, gtIn);
+    }
+    string h = "<div class=card><h2>Parking history (Linked List)</h2>";
+    if (!admin) h += "Sort by: <a href='/history?sort=in'>Entry time</a> | <a href='/history?sort=no'>Vehicle number</a> | <a href='/history?sort=dur'>Duration</a> | <a href='/history?sort=fee'>Fee</a>";
+    h += "<table><tr><th>#</th><th>Vehicle</th><th>Slot</th><th>In</th><th>Out</th><th>Fee</th>" + string(admin ? "<th></th>" : "") + "</tr>"; int i = 1;
+    for (auto& r : v) {
+        h += "<tr><td>" + to_string(i) + "</td><td>" + esc(r.no) + "</td><td>" + slotName(r.slot) + "</td><td>" + tstr(r.in) + "</td><td>" + tstr(r.out) + "</td><td>Rs " + to_string(r.fee) + (r.paid ? " (Paid)" : " (Unpaid)") + "</td>";
+        if (admin) h += "<td>" + string(r.paid ? "" : "<a href='/a/paid?i=" + to_string(i) + "'>[paid]</a> ") + "<a href='/a/delrec?i=" + to_string(i) + "'>[delete]</a></td>";
+        h += "</tr>"; i++;
+    }
+    return h + "</table></div>";
 }
 
 string gatePage(int g, const string& msg) {
     string n = to_string(g);
     return makePage("<div class=card><h2>Gate " + n + "</h2>" + box(msg) +
         "<form action='/act'><input type=hidden name=g value=" + n + "><input name=no placeholder='Vehicle number' required><br>"
-        "<button name=a value=entry>Entry</button> <button name=a value=exit>Exit</button></form></div>" + mapHtml());
+        "<button name=a value=entry>Entry</button> <button name=a value=exit>Exit</button> <button name=a value=leave>Leave queue</button></form></div>" + mapHtml());
 }
 
 string adminPage(const string& msg) {
@@ -237,16 +341,17 @@ string adminPage(const string& msg) {
         "<button>Register</button></form>"
         "<h3>Registered vehicles (BST in-order)</h3><table><tr><th>ID</th><th>Owner</th><th>Number</th><th>Type</th><th></th></tr>";
     for (auto& v : bst.all()) h += "<tr><td>" + v.id + "</td><td>" + esc(v.owner) + "</td><td>" + esc(v.no) + "</td><td>" + v.type + "</td><td><a href='/a/delete?id=" + v.id + "'>[delete]</a></td></tr>";
-    return makePage(h + "</table></div>");
+    return makePage(h + "</table></div>" + parkedHtml(true) + historyHtml("", true));
 }
 
 // ---------- routing ----------
 string route(const string& path, map<string, string>& q, bool& admin, bool& setCookie, bool& clearCookie) {
-    if (path == "/") return makePage(mapHtml());
+    if (path == "/") return makePage(mapHtml() + parkedHtml(false));
+    if (path == "/history") return makePage(historyHtml(q["sort"], false));
     if (path == "/gate1" || path == "/gate2") return gatePage(path[5] - '0', "");
     if (path == "/act") {
         int g = atoi(q["g"].c_str()) == 2 ? 2 : 1;
-        return gatePage(g, q["a"] == "entry" ? doEntry(g, q["no"]) : doExit(q["no"]));
+        return gatePage(g, q["a"] == "entry" ? doEntry(g, q["no"]) : q["a"] == "exit" ? doExit(q["no"]) : leaveQueue(q["no"]));
     }
     if (path == "/search") {
         string r = q.count("no") ? searchVehicle(q["no"]) : "";
@@ -264,6 +369,9 @@ string route(const string& path, map<string, string>& q, bool& admin, bool& setC
         if (a == "logout") { clearCookie = true; admin = false; return makePage("<div class=card>Logged out.</div>"); }
         if (a == "register") return adminPage(registerVehicle(q["owner"], q["no"], q["type"]));
         if (a == "delete") return adminPage(deleteVehicle(q["id"]));
+        if (a == "paid") { markPaid(atoi(q["i"].c_str())); saveAll(); return adminPage("Marked as paid."); }
+        if (a == "delrec") { removeRecAt(atoi(q["i"].c_str())); saveAll(); return adminPage("History record deleted."); }
+        if (a == "qremove") return adminPage(leaveQueue(q["no"]));
     }
     return makePage("<div class=card>Page not found.</div>");
 }
