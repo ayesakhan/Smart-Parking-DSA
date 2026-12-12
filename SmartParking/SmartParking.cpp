@@ -180,16 +180,42 @@ string makePage(const string& body) {
     string nav = "<div class=nav><a href='/'>Home</a><a href='/gate1'>Gate 1</a><a href='/gate2'>Gate 2</a><a href='/history'>History</a><a href='/search'>Search</a><a href='/admin'>Admin</a></div>";
     return "<!DOCTYPE html><html><head><meta charset=utf-8>"
         "<meta name=viewport content='width=device-width,initial-scale=1'>"
-        "<style>body{font-family:Arial;max-width:800px;margin:auto;padding:10px;background:#f4f6f8}"
-        ".card{background:#fff;border:1px solid #ddd;border-radius:10px;padding:14px;margin:10px 0;overflow-x:auto}"
-        ".nav a{display:inline-block;margin:2px;padding:7px 11px;background:#1d6fe8;color:#fff;border-radius:6px;text-decoration:none}"
-        ".map{display:flex;gap:8px}.lv{flex:1;border:1px solid #ddd;border-radius:8px;padding:5px;text-align:center;font-size:13px}"
-        ".s{border-radius:5px;padding:5px 0;margin:3px 0}.free{background:#d9f2e1}.occ{background:#f8d7d7}.blk{background:#ccc}"
-        ".msg{padding:10px;border-radius:8px;background:#eef;border:1px solid #99c;margin:10px 0}"
-        ".msg.bad{background:#b42318;color:#fff;font-weight:bold;border-color:#b42318}"
-        "table{border-collapse:collapse;width:100%;font-size:13px}td,th{border-bottom:1px solid #ddd;padding:5px;text-align:left}"
-        "input,select,button{padding:8px;margin:3px 0;font-size:14px}input{width:95%}button{background:#1d6fe8;color:#fff;border:0;border-radius:6px}</style>"
-        "</head><body><h1>Smart Parking System</h1>" + nav + body + "</body></html>";
+        "<style>"
+        ":root{--main:#0f766e;--dark:#115e59;--light:#ccfbf1;--bg:#f0f5f4;--text:#1f2937}"            // change these 5 colors to re-theme the site
+        "body{font-family:'Segoe UI',Arial,sans-serif;max-width:860px;margin:auto;padding:14px;background:var(--bg);color:var(--text)}"
+        "h1{background:linear-gradient(135deg,var(--main),var(--dark));color:#fff;padding:18px;border-radius:14px;font-size:24px;margin:0 0 12px}"
+        "h2{color:var(--dark);margin-top:0}"
+        ".card{background:#fff;border-radius:14px;padding:16px;margin:12px 0;overflow-x:auto;box-shadow:0 2px 8px rgba(0,0,0,.08);animation:fadeUp .6s ease both}"
+        ".nav a{display:inline-block;margin:3px;padding:9px 14px;background:var(--main);color:#fff;border-radius:20px;text-decoration:none;font-weight:600;transition:transform .15s,background .15s}"
+        ".nav a:hover{background:var(--dark);transform:translateY(-2px)}"
+        ".map{display:flex;gap:10px}.lv{flex:1;border-radius:12px;padding:8px;text-align:center;font-size:13px;background:#f8fafc;border:1px solid #e5e7eb}"
+        ".s{border-radius:8px;padding:7px 0;margin:4px 0;font-weight:600;transition:transform .15s}.s:hover{transform:scale(1.06)}"
+        ".free{background:#bbf7d0;color:#166534}.occ{background:#fecaca;color:#991b1b}.blk{background:#d1d5db;color:#6b7280}"
+        ".car{display:inline-block;font-size:22px;animation:drive .9s ease both}"
+        ".msg{padding:12px;border-radius:10px;background:var(--light);border-left:5px solid var(--main);margin:10px 0;animation:fadeUp .4s ease both}"
+        ".msg.bad{background:#b42318;color:#fff;font-weight:bold;border-left-color:#7f1d1d;animation:shake .5s ease}"
+        "table{border-collapse:collapse;width:100%;font-size:14px}th{background:var(--light);color:var(--dark)}"
+        "td,th{border-bottom:1px solid #e5e7eb;padding:8px;text-align:left}"
+        "input,select,button{padding:10px;margin:4px 0;font-size:15px;border-radius:8px}"
+        "input,select{width:95%;border:1px solid #cbd5e1}"
+        "button{background:var(--main);color:#fff;border:0;cursor:pointer;font-weight:600;transition:transform .1s,background .15s}"
+        "button:hover{background:var(--dark)}button:active{transform:scale(.95)}"
+        "a{color:var(--main)}"
+        // welcome screen (opens when a QR code is scanned): shows for 2.4 seconds, then fades out
+        ".splash{position:fixed;inset:0;z-index:99;background:linear-gradient(135deg,var(--main),var(--dark));color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;animation:splashOut .6s ease 2.4s forwards}"
+        ".splash .logo{font-size:90px;animation:pop .9s ease both}"
+        ".splash h2{color:#fff;font-size:30px;margin:10px;animation:fadeUp 1s ease .3s both}"
+        ".splash p{animation:fadeUp 1s ease .6s both}"
+        ".dots span{display:inline-block;width:11px;height:11px;margin:4px;background:#fff;border-radius:50%;animation:bounce 1s infinite}"
+        ".dots span:nth-child(2){animation-delay:.2s}.dots span:nth-child(3){animation-delay:.4s}"
+        "@keyframes splashOut{to{opacity:0;visibility:hidden}}"
+        "@keyframes pop{0%{transform:scale(0) rotate(-90deg);opacity:0}70%{transform:scale(1.2)}100%{transform:scale(1);opacity:1}}"
+        "@keyframes fadeUp{from{opacity:0;transform:translateY(18px)}to{opacity:1;transform:none}}"
+        "@keyframes drive{from{opacity:0;transform:translateX(-40px)}to{opacity:1;transform:none}}"
+        "@keyframes bounce{0%,100%{transform:translateY(0)}50%{transform:translateY(-10px)}}"
+        "@keyframes shake{0%,100%{transform:translateX(0)}25%{transform:translateX(-8px)}75%{transform:translateX(8px)}}"
+        "</style>"
+        "</head><body><h1>&#127359; Smart Parking System</h1>" + nav + body + "</body></html>";
 }
 string box(const string& m) { if (m.empty()) return ""; string h; for (char c : esc(m)) { if (c == '\n') h += "<br>"; else h += c; } return string("<div class='msg") + (m.find("WANTED") != string::npos ? " bad" : "") + "'>" + h + "</div>"; }
 
@@ -201,7 +227,9 @@ string mapHtml() {
         for (int k = 0; k < 5; k++) {
             int i = L * 5 + k;
             string cls = blocked[i] ? "blk" : occ[i].empty() ? "free" : "occ";
-            h += "<div class='s " + cls + "'>" + slotName(i) + (occ[i].empty() ? "" : "<br>" + esc(occ[i])) + "</div>";
+            string icon = blocked[i] ? "&#128679; " : "";                                        // roadwork sign on blocked slots
+            if (!occ[i].empty()) icon = string("<span class=car>") + (isCarSlot(i) ? "&#128663;" : "&#127949;") + "</span><br>";   // car or motorcycle on occupied slots
+            h += "<div class='s " + cls + "'>" + icon + slotName(i) + (occ[i].empty() ? "" : "<br>" + esc(occ[i])) + "</div>";
             if (slotFree(i)) { if (isCarSlot(i)) fc++; else fb++; }
         }
         h += "</div>";
@@ -416,7 +444,9 @@ string toolsHtml() {
 
 string gatePage(int g, const string& msg) {
     string n = to_string(g);
-    return makePage("<div class=card><h2>Gate " + n + "</h2>" + box(msg) +
+    // the welcome screen is shown only when the page is opened (for example by scanning the QR code), not after pressing a button
+    string splash = msg.empty() ? "<div class=splash><div class=logo>&#127359;</div><h2>Smart Parking System</h2><p>Welcome! Loading the parking map...</p><div class=dots><span></span><span></span><span></span></div></div>" : "";
+    return makePage(splash + "<div class=card><h2>Gate " + n + "</h2>" + box(msg) +
         "<form action='/act'><input type=hidden name=g value=" + n + "><input name=no placeholder='Vehicle number' required><br>"
         "<button name=a value=entry>Entry</button> <button name=a value=exit>Exit</button> <button name=a value=leave>Leave queue</button></form></div>" + mapHtml());
 }
